@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ระบบเบลอหน้าอัตโนมัติ (Face Blur)</title>
+    
+    <!-- โหลด TensorFlow.js และ BlazeFace Model -->
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/blazeface"></script>
+
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            background-color: #1a1a1a;
+            font-family: sans-serif;
+            color: white;
+        }
+        #container {
+            position: relative;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+            border-radius: 10px;
+            overflow: hidden;
+            background: #000;
+        }
+        /* ซ่อน Video ต้นฉบับ เพราะเราจะวาดลง Canvas แทน */
+        #video {
+            display: none; 
+        }
+        canvas {
+            display: block;
+        }
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 1.2rem;
+        }
+    </style>
+</head>
+<body>
+
+    <h2>ระบบเซนเซอร์ใบหน้าอัตโนมัติ</h2>
+    <div id="container">
+        <div id="loading">กำลังโหลดโมเดล AI และเปิดกล้อง...</div>
+        <video id="video" autoplay playsinline></video>
+        <canvas id="canvas"></canvas>
+    </div>
+
+    <script>
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const loadingText = document.getElementById('loading');
+        
+        let model;
+
+        // ฟังก์ชันเปิดกล้อง Webcam
+        async function setupCamera() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { width: 640, height: 480 },
+                    audio: false
+                });
+                video.srcObject = stream;
+                
+                return new Promise((resolve) => {
+                    video.onloadedmetadata = () => {
+                        resolve(video);
+                    };
+                });
+            } catch (error) {
+                alert("ไม่สามารถเข้าถึงกล้องได้ กรุณาอนุญาตการใช้งานกล้อง");
+                console.error(error);
+            }
+        }
+
+        // ฟังก์ชันตรวจจับและเบลอหน้า
+        async function detectAndBlur() {
+            // ให้ AI ประเมินหาใบหน้าในเฟรมวิดีโอปัจจุบัน
+            const predictions = await model.estimateFaces(video, false);
+
+            // 1. วาดวิดีโอปกติลงบน Canvas ก่อน
+            ctx.filter = 'none';
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+            // 2. ถ้าเจอหน้าคน
+            if (predictions.length > 0) {
+                predictions.forEach(prediction => {
+                    // ดึงพิกัดมุมซ้ายบน และ ขวาล่าง ของใบหน้า
+                    const start = prediction.topLeft;
+                    const end = prediction.bottomRight;
+                    
+                    const faceWidth = end[0] - start[0];
+                    const faceHeight = end[1] - start[1];
+
+                    // --- ขยายกรอบให้คลุมทั้งหัว ---
+                    // ขยายด้านข้างออก 30% และขยายด้านบนขึ้น 50% (เผื่อผม/หน้าผาก)
+                    const expandX = faceWidth * 0.3;
+                    const expandY = faceHeight * 0.5;
+
+                    const x = Math.max(0, start[0] - expandX);
+                    const y = Math.max(0, start[1] - expandY);
+                    const finalWidth = faceWidth + (expandX * 2);
+                    const finalHeight = faceHeight + (expandY * 1.5);
+
+                    // 3. ทำการเบลอเฉพาะจุด
+                    ctx.save();
+                    ctx.beginPath();
+                    // วาดกรอบวงรีหรือสี่เหลี่ยมเพื่อจำกัดพื้นที่เบลอ
+                    ctx.ellipse(
+                        x + finalWidth / 2, 
+                        y + finalHeight / 2, 
+                        finalWidth / 2, 
+                        finalHeight / 2, 
+                        0, 0, 2 * Math.PI
+                    );
+                    ctx.clip(); // ตัดขอบเขตให้เบลอแค่วงรีนี้
+
+                    // ตั้งค่าความเบลอ (ปรับตัวเลขตรงนี้ได้ตามต้องการ)
+                    ctx.filter = 'blur(25px)';
+                    
+                    // วาดวิดีโอทับลงไปอีกรอบเฉพาะในพื้นที่ที่ถูก Clip ไว้ (มันจะติดฟิลเตอร์เบลอ)
+                    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                    ctx.restore();
+                });
+            }
+
+            // ทำซ้ำไปเรื่อยๆ ตามเฟรมเรทหน้าจอ
+            requestAnimationFrame(detectAndBlur);
+        }
+
+        // ฟังก์ชันเริ่มต้นการทำงาน
+        async function main() {
+            await setupCamera();
+            video.play();
+            
+            // ตั้งค่าขนาด Canvas ให้เท่ากับขนาดวิดีโอ
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+
+            // โหลดโมเดล BlazeFace
+            model = await blazeface.load();
+            
+            // ซ่อนข้อความโหลด และเริ่มระบบเบลอ
+            loadingText.style.display = 'none';
+            detectAndBlur();
+        }
+
+        // เริ่มรันสคริปต์
+        main();
+    </script>
+</body>
+</html>
